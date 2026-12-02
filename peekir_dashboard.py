@@ -1840,7 +1840,7 @@ if __name__ == "__main__":
     import uvicorn
 
     host = os.getenv("PEEKIR_HOST", "127.0.0.1")
-    port = int(os.getenv("PEEKIR_PORT", "8080"))
+    port = int(os.getenv("PEEKIR_PORT", "8000"))
     browse_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     if browse_host == "::":
         browse_host = "127.0.0.1"

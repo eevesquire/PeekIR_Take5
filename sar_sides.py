@@ -29,6 +29,11 @@ from pathlib import Path
 import sar_coordinator as sc
 
 
+# Homing sets Y = 0 exactly where the Y_MIN reed switch triggers, so a move that ends at Y = 0 can
+# hit the switch and end the scan with a limit error. Side passes stay at least this far above it.
+Y_CLEAR_MM = 10.0
+
+
 def add_side_args(parser):
     g = parser.add_argument_group("side scans (arm)")
     g.add_argument("--side-scans", action="store_true",
@@ -37,16 +42,18 @@ def add_side_args(parser):
                    help="Which sides, in order (default 'xmax,xmin'; e.g. 'xmax' for one side only)")
     g.add_argument("--side-height", type=float, default=300.0,       # PLACEHOLDER: calibrate_arm step 11
                    help="Vertical travel of each side pass in mm (default 300)")
-    g.add_argument("--side-y-start", type=float, default=0.0,        # PLACEHOLDER: calibrate_arm step 11
-                   help="Y height (from Y home) where each side pass starts, mm (default 0)")
+    g.add_argument("--side-y-start", type=float, default=Y_CLEAR_MM,  # PLACEHOLDER: calibrate_arm step 11
+                   help=f"Y height (from Y home) where each side pass starts, mm (default and minimum {Y_CLEAR_MM:g}: "
+                        "Y = 0 is where the Y_MIN switch triggers)")
     g.add_argument("--side-speed", type=float, default=None,
                    help="Y speed during the side pass, mm/s (default: same as -s/--speed)")
     g.add_argument("--side-zstart", type=str, default="50",          # PLACEHOLDER: side standoff - ~100 mm
                    help="Reconstruction depth start for the side passes (default 50 mm)")
     g.add_argument("--side-zend", type=str, default="300",           # PLACEHOLDER: side standoff + ~150 mm
                    help="Reconstruction depth end for the side passes (default 300 mm)")
-    g.add_argument("--side-settle", type=float, default=1.0, metavar="SEC",  # PLACEHOLDER: calibrate_arm step 4
-                   help="Wait after extending the arm before capturing, for the panel to stop wobbling (default 1 s)")
+    g.add_argument("--side-settle", type=float, default=5.0, metavar="SEC",
+                   help="Wait after extending the arm before capturing, for the panel to stop wobbling "
+                        "(default 5 s; the extended panel wobbles for about 2 s after the arm stops)")
     g.add_argument("--arm-timeout", type=float, default=60.0, metavar="SEC",
                    help="Max seconds for one ARM/ROTATE command on the Pi (default 60)")
     return parser
@@ -90,6 +97,9 @@ def run_side_passes(gantry, radar, args, scan_dir):
     for s in sides:
         if s not in ("xmax", "xmin"):
             raise ValueError(f"--side-order: unknown side '{s}' (use xmax and/or xmin)")
+    if args.side_y_start < Y_CLEAR_MM:
+        print(f"Side Y start {args.side_y_start:g} mm is too close to the Y_MIN switch; using {Y_CLEAR_MM:g} mm.")
+        args.side_y_start = Y_CLEAR_MM
     speed = side_speed(args)
     frames = side_frames(args)
     sep = "\\" if "\\" in str(scan_dir) else "/"
@@ -171,10 +181,11 @@ def run_side_passes(gantry, radar, args, scan_dir):
         done.append(sdir)
         _progress(status="done", side=side, index=i, total=len(sides), elapsed_s=meta["duration_s"])
 
-    # Park: X home, Y home (arm already retracted, panel front).
+    # Park: X to its home switch, Y down to just above its switch (arm already retracted, panel front).
+    # The full homing afterwards (move.py origin, --home-after-scan) finds Y = 0 itself.
     _gantry_cmd(gantry, f"XEND min speed={args.return_speed}mms", t_x)
-    if y_cur > 0.01:
-        _gantry_cmd(gantry, f"MOVE down={y_cur:.2f}mm speed={args.return_speed}mms", 300)
+    if y_cur > Y_CLEAR_MM + 0.01:
+        _gantry_cmd(gantry, f"MOVE down={y_cur - Y_CLEAR_MM:.2f}mm speed={args.return_speed}mms", 300)
     print(f"Side passes complete: {', '.join(str(d) for d in done)}")
     return done
 

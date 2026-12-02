@@ -203,6 +203,7 @@ def run_scan(gantry, radar, args):
     print(f"  Frames/row:   {num_frames} @ {frame_periodicity} ms "
           f"= {num_frames * frame_periodicity:.0f} ms capture")
     print(f"  Stabilize:    {stabilization_ms} ms")
+    print(f"  Row settle:   {getattr(args, 'row_settle', 0)} s before each row")
     print(f"  Snake scan:   {'yes (odd rows ->, even rows <-)' if snake else 'no (return after each row)'}")
     if snake:
         print(f"  DCA gap:      {args.dca_record_gap}s after each row (StopRecord -> next ARM)")
@@ -273,6 +274,12 @@ def run_scan(gantry, radar, args):
         scan_right = True if not snake else (row % 2 == 1)
         dir_label = "right" if scan_right else "left"
         print(f"--- Row {row}/{num_rows} ({dir_label}) ---")
+        row_settle = getattr(args, "row_settle", 0) or 0
+        if row_settle > 0:
+            time.sleep(row_settle)            # let the panel stop wobbling after the Y step
+        print("__PEEKIR_PROGRESS__ "
+              + json.dumps({"phase": "scan", "status": "row_start", "row": row, "total": num_rows},
+                           separators=(",", ":")), flush=True)
 
         # ARM DCA1000
         radar.send(f"ARM {filepath}")
@@ -410,8 +417,11 @@ def build_parser(parser=None):
                         help="Frames per capture (default: auto from scan time)")
     parser.add_argument("--frame-periodicity", type=float, default=40,
                         help="Radar frame periodicity (ms, default 40)")
+    parser.add_argument("--row-settle", type=float, default=2.0, metavar="SEC",
+                        help="Wait before each row starts, after the Y step, so the panel/arm stops "
+                             "wobbling before capture (default 2 s; 0 = off)")
     parser.add_argument("--stabilization", type=float, default=0,
-                        help="Motor stabilization delay before capture (ms, default 500)")
+                        help="Delay between the motor starting a row and the radar capture starting (ms, default 0)")
     _default_outputs = str(Path(__file__).resolve().parent / "outputs")
     parser.add_argument(
         "-o", "--output-dir",

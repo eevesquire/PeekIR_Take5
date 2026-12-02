@@ -459,7 +459,7 @@
       <div class="row scan-opts" aria-label="Arm side scans">
         <div><label class="threat-opt" title="After the front scan: drive to each X end, rotate the panel toward the mannequin, extend the arm and do one vertical pass (needs the arm + servo powered)"><input type="checkbox" id="optSide"> Arm side scans</label></div>
         <div class="side-field"><label for="optSideH">Side height (mm)</label><input type="number" id="optSideH" min="1" step="1" placeholder="300"></div>
-        <div class="side-field"><label for="optSideY0">Side Y start (mm)</label><input type="number" id="optSideY0" min="0" step="1" placeholder="0"></div>
+        <div class="side-field"><label for="optSideY0">Side Y start (mm)</label><input type="number" id="optSideY0" min="10" step="1" placeholder="10" title="At least 10 mm: Y = 0 is where the Y_MIN switch triggers"></div>
         <div class="side-field"><label for="optSideZ0">Side Z start (mm)</label><input type="number" id="optSideZ0" min="1" step="1" placeholder="50"></div>
         <div class="side-field"><label for="optSideZ1">Side Z end (mm)</label><input type="number" id="optSideZ1" min="1" step="1" placeholder="300"></div>
       </div>

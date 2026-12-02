@@ -379,6 +379,7 @@ def run_capture(args):
     radar = None
     scan_ok = False
     try:
+        _progress(phase="scan", status="waiting_clients", port=args.port)
         gantry, radar = sc.accept_clients(server)
         print()
         sc.run_scan(gantry, radar, args)
