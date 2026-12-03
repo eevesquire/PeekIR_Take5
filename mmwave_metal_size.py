@@ -351,15 +351,54 @@ def find_scan_dir(root: str | Path, name: str) -> Path | None:
     return None
 
 
+_EMPTY_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def mmwave_volume_empty(npz_p: str | Path) -> bool:
+    """True if sar_volume.npz holds no usable image (all zeros / flat / not finite), e.g. when the radar
+    saved no data for the scan. Cached per file modification time."""
+    npz_p = Path(npz_p)
+    try:
+        mt = npz_p.stat().st_mtime
+    except OSError:
+        return False
+    hit = _EMPTY_CACHE.get(str(npz_p))
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        with np.load(npz_p) as d:
+            m = np.asarray(d["mip_xy"], dtype=float)
+        fin = m[np.isfinite(m)]
+        empty = fin.size == 0 or float(fin.max()) <= 0 or float(np.ptp(fin)) <= 1e-12 * max(1.0, abs(float(fin.max())))
+    except Exception:
+        empty = False                     # unreadable for another reason: let the normal path report it
+    _EMPTY_CACHE[str(npz_p)] = (mt, empty)
+    return empty
+
+
+def scan_contents(d: str | Path) -> dict:
+    """What a scan folder holds: ir = "measured" / "raw" (captured, no reference) / None;
+    mmwave = True if reconstructed (sar_volume.npz or a result); raw_mmwave = radar row files present."""
+    d = Path(d)
+    ir = "measured" if (d / "ir_start.json").exists() else ("raw" if (d / "ir_start.npz").exists() else None)
+    npz = d / "sar_volume.npz"
+    empty = npz.exists() and mmwave_volume_empty(npz)
+    mm = not empty and (npz.exists() or (d / "mmwave_result.json").exists())
+    raw = any(d.glob("row_1*.bin"))
+    return {"ir": ir, "mmwave": mm, "mmwave_empty": empty, "raw_mmwave": raw}
+
+
 def list_scans(root: str | Path, limit: int = 200) -> list[dict]:
     """Scan folders that have any IR or mmWave result, newest first."""
     root = Path(root)
     if not root.exists():
         return []
-    dirs = {p.parent for pat in ("ir_start.json", "ir_start.npz", "mmwave_result.json", "sar_volume.npz")
+    dirs = {p.parent for pat in ("ir_start.json", "ir_start.npz", "mmwave_result.json", "sar_volume.npz",
+                                 "row_1_Raw_0.bin", "row_1.bin")
             for p in root.rglob(pat) if "_failed" not in p.parts and ".ir_pending" not in p.parts
             and not is_side_folder(p.parent)}
-    out = [{"name": d.name, "folder": str(d.relative_to(root)), "mtime": d.stat().st_mtime} for d in dirs]
+    out = [{"name": d.name, "folder": str(d.relative_to(root)), "mtime": d.stat().st_mtime, **scan_contents(d)}
+           for d in dirs]
     out.sort(key=lambda r: r["mtime"], reverse=True)
     return out[:limit]
 
@@ -380,7 +419,11 @@ def scan_threat_summary(scan_dir: str | Path, state_dir=None) -> dict:
         ir = {"level": None, "note": "IR captured but not measured (no reference was set)"}
     mm = None
     res_p, npz_p = scan_dir / "mmwave_result.json", scan_dir / "sar_volume.npz"
-    if npz_p.exists() and _mm_result_stale(res_p, npz_p, state_dir):
+    if npz_p.exists() and mmwave_volume_empty(npz_p):
+        # A blank volume (no radar data saved) is not a "no metal" result: leave mmWave out of the verdict.
+        mm = {"level": None, "empty": True,
+              "note": "mmWave image is empty (no radar data was saved for this scan): not counted"}
+    elif npz_p.exists() and _mm_result_stale(res_p, npz_p, state_dir):
         try:
             measure_folder(scan_dir, state_dir=state_dir)
         except Exception as e:
@@ -669,6 +712,11 @@ def main() -> None:
         p.add_argument("target", type=Path)
         p.add_argument("--sar-reconstruct", type=Path, default=None)
         p.add_argument("--force", action="store_true", help="also redo folders that already have sar_volume.npz")
+        p.add_argument("--z-range", type=float, nargs=2, metavar=("ZSTART_MM", "ZEND_MM"),
+                       help="reconstruct with this depth range instead of the scan's own (saved into its "
+                            "scan_meta.json; implies --force)")
+        p.add_argument("--window", choices=["none", "hanning", "hamming", "kaiser"],
+                       help="reconstruct with this smoothing window (saved into scan_meta.json; implies --force)")
         p.add_argument("--viz", action="store_true",
                        help="also make the Plotly slice viewer (visualizations/<scan>.html) for scans that don't have one")
         p.add_argument("--viz-dir", type=Path, default=REPO_ROOT / "visualizations",
@@ -725,7 +773,22 @@ def main() -> None:
             dirs = [args.target]
         else:   # scans made by sar_batch (scan_meta.json) and older ones (just raw row files)
             dirs = sorted(set(_folders_with(args.target, "scan_meta.json")) | set(_folders_with(args.target, "row_1*.bin")))
+        if args.z_range or args.window:
+            args.force = True
         for d in dirs:
+            if (args.z_range or args.window) and (d / "scan_meta.json").exists():
+                meta = json.loads((d / "scan_meta.json").read_text())
+                rec = meta.get("reconstruction") or {}
+                if args.z_range:
+                    old = (rec.get("zstart"), rec.get("zend"))
+                    z0, z1 = sorted(args.z_range)
+                    rec.update(zstart=f"{z0:g}", zend=f"{z1:g}")
+                    print(f"{d.name}: depth range {old[0]}-{old[1]} mm -> {z0:g}-{z1:g} mm")
+                if args.window:
+                    print(f"{d.name}: window {rec.get('window') or 'none'} -> {args.window}")
+                    rec["window"] = args.window
+                meta["reconstruction"] = rec
+                (d / "scan_meta.json").write_text(json.dumps(meta, indent=2))
             if not (d / "scan_meta.json").exists():
                 try:
                     write_manual_meta(d, args)

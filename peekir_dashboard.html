@@ -456,6 +456,14 @@
         <div><label for="optZ0">Z start (mm)</label><input type="number" id="optZ0" min="1" step="1" placeholder="200"></div>
         <div><label for="optZ1">Z end (mm)</label><input type="number" id="optZ1" min="1" step="1" placeholder="400"></div>
       </div>
+      <div class="row scan-opts" aria-label="Motion and image quality">
+        <div><label for="optSpeed" title="Scan speed along each row. Slower shakes the arm less and samples more densely">Speed (mm/s)</label><input type="number" id="optSpeed" min="1" max="100" step="1" placeholder="25"></div>
+        <div><label for="optStab" title="Delay after a row starts moving before the radar records, so the start-up jolt is skipped">Start delay (ms)</label><input type="number" id="optStab" min="0" step="50" placeholder="0"></div>
+        <div><label for="optRowSettle" title="Wait before each row, after the Y step, for the panel to stop wobbling">Row settle (s)</label><input type="number" id="optRowSettle" min="0" step="0.5" placeholder="2"></div>
+        <div><label for="optSideSettle" title="Wait after the arm extends, before each side pass records">Side settle (s)</label><input type="number" id="optSideSettle" min="0" step="0.5" placeholder="5"></div>
+        <div><label for="optWindow" title="Smoothing window in the reconstruction: hanning lowers speckle and side lobes at slightly lower sharpness">Window</label>
+          <select id="optWindow"><option value="">none</option><option value="hanning">hanning</option><option value="hamming">hamming</option></select></div>
+      </div>
       <div class="row scan-opts" aria-label="Arm side scans">
         <div><label class="threat-opt" title="After the front scan: drive to each X end, rotate the panel toward the mannequin, extend the arm and do one vertical pass (needs the arm + servo powered)"><input type="checkbox" id="optSide"> Arm side scans</label></div>
         <div class="side-field"><label for="optSideH">Side height (mm)</label><input type="number" id="optSideH" min="1" step="1" placeholder="300"></div>
@@ -648,8 +656,16 @@
       if (d.progress) {
         const p = d.progress;
         if (p.phase === 'scan' && p.row != null && p.total) {
-          document.getElementById('scanStatus').textContent = 'Scanning row ' + p.row + ' / ' + p.total;
-          setScanBar((p.row / p.total) * 100);
+          // row_start: sent as each row begins; no status: sent when a row is done
+          const doneRows = p.status === 'row_start' ? p.row - 1 : p.row;
+          document.getElementById('scanStatus').textContent = 'Scanning row ' + p.row + ' / ' + p.total +
+            (p.status === 'row_start' ? '…' : ' (done)');
+          setScanBar((doneRows / p.total) * 100);
+        } else if (p.phase === 'scan' && p.status === 'waiting_clients') {
+          document.getElementById('scanStatus').textContent =
+            'Waiting for the radar and gantry to connect: run sar_scan_tcp.lua in mmWave Studio now';
+        } else if (p.phase === 'ready_for_ir') {
+          document.getElementById('scanStatus').textContent = 'Gantry homed: taking the IR snapshot…';
         } else if (p.phase === 'scan' && p.status === 'complete') {
           document.getElementById('scanStatus').textContent = 'Scan complete';
           setScanBar(100);
@@ -682,7 +698,8 @@
     // ---- extra scan settings (same as sar_batch.py: -x -y --y-step --zstart --zend, view/label; plus arm side scans) ----
     const _SCAN_OPT_IDS = ['w', 'h', 'optX', 'optY', 'optYStep', 'optZ0', 'optZ1',
                            'optView', 'optLabel', 'optMetal', 'optWeapon', 'optObject', 'optArea', 'optTraining',
-                           'optSide', 'optSideH', 'optSideY0', 'optSideZ0', 'optSideZ1'];
+                           'optSide', 'optSideH', 'optSideY0', 'optSideZ0', 'optSideZ1',
+                           'optSpeed', 'optStab', 'optRowSettle', 'optSideSettle', 'optWindow'];
     const _SCAN_OPT_DEFAULTS = { optX: '50', optY: '0', optYStep: '2', optZ0: '300', optZ1: '450' };
     function scanOptions() {
       const v = (id) => document.getElementById(id).value.trim();
@@ -694,7 +711,10 @@
         training: document.getElementById('optTraining').checked,
         side_scans: document.getElementById('optSide').checked,
         side_height_mm: v('optSideH'), side_y_start_mm: v('optSideY0'),
-        side_zstart_mm: v('optSideZ0'), side_zend_mm: v('optSideZ1')
+        side_zstart_mm: v('optSideZ0'), side_zend_mm: v('optSideZ1'),
+        side_settle_s: v('optSideSettle'),
+        speed_mms: v('optSpeed'), start_delay_ms: v('optStab'), row_settle_s: v('optRowSettle'),
+        window: v('optWindow')
       };
     }
     function saveScanOptions() {
@@ -1238,6 +1258,17 @@
       } catch (e) { console.error(e); }
     }
 
+    // Label for the scan dropdown: which results a scan has, before you open it.
+    function _scanTag(sc) {
+      if (sc.ir === undefined) return '';
+      const ir = sc.ir === 'measured' ? 'IR' : (sc.ir === 'raw' ? 'IR (not measured)' : null);
+      const mm = sc.mmwave ? 'mmWave' : (sc.mmwave_empty ? null : (sc.raw_mmwave ? 'mmWave (not reconstructed)' : null));
+      let t = (ir && mm) ? (ir + ' + ' + mm) : ir ? (ir + ' only') : mm ? (mm + ' only') : 'no results';
+      if (sc.mmwave && !sc.viewer) t += ', no viewer';
+      if (sc.mmwave_empty) t += ' (mmWave empty)';
+      return t;
+    }
+
     async function refreshThreatList(autoShow) {
       const sel = document.getElementById('threatSelect');
       try {
@@ -1250,14 +1281,16 @@
         sel.appendChild(o0);
         for (const sc of scans) {
           const o = document.createElement('option');
-          o.value = sc.name; o.textContent = sc.name;
+          o.value = sc.name; o.textContent = sc.name + '  —  ' + _scanTag(sc);
           sel.appendChild(o);
         }
         if (keep && scans.some(sc => sc.name === keep)) sel.value = keep;
-        const newest = scans.length ? (scans[0].name + '@' + scans[0].mtime) : null;
+        // Only finished results count as "new" (a scan still being captured has raw rows only).
+        const ready = scans.filter(sc => sc.mmwave || sc.ir === 'measured' || sc.ir === undefined);
+        const newest = ready.length ? (ready[0].name + '@' + ready[0].mtime) : null;
         if (autoShow && newest && _threatNewest !== null && newest !== _threatNewest &&
             document.getElementById('threatAuto').checked) {
-          loadThreat(scans[0].name);
+          loadThreat(ready[0].name);
         }
         _threatNewest = newest;
       } catch (e) { console.error(e); }

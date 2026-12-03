@@ -578,7 +578,9 @@ def _ir_after_homing(scan_name: str) -> None:
 #   view, label, metal ("yes"/"no"/""), object, true_area_cm2, notes, training (true/false)
 # Arm side passes (sar_sides.py), all optional:
 #   side_scans (true/false) -> --side-scans; side_height_mm (--side-height), side_y_start_mm (--side-y-start),
-#   side_zstart_mm / side_zend_mm (--side-zstart / --side-zend)
+#   side_zstart_mm / side_zend_mm (--side-zstart / --side-zend), side_settle_s (--side-settle)
+# Motion / image quality, all optional: speed_mms (-s), start_delay_ms (--stabilization),
+#   row_settle_s (--row-settle), window (--window: none / hanning / hamming / kaiser)
 _scan_requests: dict[str, dict[str, Any]] = {}
 _SAFE_PART = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 
@@ -636,14 +638,31 @@ def _parse_scan_options(body: dict[str, Any]) -> tuple[list[str], dict[str, Any]
         raise HTTPException(400, "Side Y start must be 0 or more")
     if sz0 is not None and sz1 is not None and sz1 <= sz0:
         raise HTTPException(400, "Side Z end must be larger than side Z start")
+    spd = _opt_num(body, "speed_mms", positive=True)
+    stab = _opt_num(body, "start_delay_ms")
+    rset = _opt_num(body, "row_settle_s")
+    sset = _opt_num(body, "side_settle_s")
+    for key, val in (("Start delay", stab), ("Row settle", rset), ("Side settle", sset)):
+        if val is not None and val < 0:
+            raise HTTPException(400, f"{key} must be 0 or more")
+    if spd is not None and not (1 <= spd <= 100):
+        raise HTTPException(400, "Speed must be between 1 and 100 mm/s")
+    window = str(body.get("window") or "").strip().lower()
+    if window not in ("", "none", "hanning", "hamming", "kaiser"):
+        raise HTTPException(400, "window must be none, hanning, hamming or kaiser")
     args: list[str] = ["-o", str(OUTPUTS_DIR)]
+    for flag, val in (("-s", spd), ("--stabilization", stab), ("--row-settle", rset)):
+        if val is not None:
+            args += [flag, _num_arg(val)]
+    if window:
+        args += ["--window", window]
     for flag, val in (("-x", x0), ("-y", y0), ("--y-step", ys), ("--zstart", z0), ("--zend", z1), ("--zstep", zs)):
         if val is not None:
             args += [flag, _num_arg(val)]
     if side_on:
         args.append("--side-scans")
         for flag, val in (("--side-height", sh), ("--side-y-start", sy0),
-                          ("--side-zstart", sz0), ("--side-zend", sz1)):
+                          ("--side-zstart", sz0), ("--side-zend", sz1), ("--side-settle", sset)):
             if val is not None:
                 args += [flag, _num_arg(val)]
     opts = {
@@ -653,7 +672,8 @@ def _parse_scan_options(body: dict[str, Any]) -> tuple[list[str], dict[str, Any]
         "notes": str(body.get("notes") or "").strip()[:500],
         "training": body.get("training", True) not in (False, "false", "0", 0, "no"),
         "side_scans": side_on, "side_height_mm": sh, "side_y_start_mm": sy0,
-        "side_zstart_mm": sz0, "side_zend_mm": sz1,
+        "side_zstart_mm": sz0, "side_zend_mm": sz1, "side_settle_s": sset,
+        "speed_mms": spd, "start_delay_ms": stab, "row_settle_s": rset, "window": window or None,
     }
     return args, opts
 
@@ -1024,7 +1044,8 @@ def _broadcast_scan_threat(scan_name: str) -> None:
 
 @app.get("/api/threat/scans")
 async def threat_scans():
-    """Scan folders that have IR and/or mmWave data, newest first."""
+    """Scan folders that have IR and/or mmWave data, newest first, each with what it contains
+    (ir / mmwave / raw_mmwave, see mmwave_metal_size.scan_contents) and whether a viewer exists."""
     from mmwave_metal_size import list_scans
 
     out: list[dict[str, Any]] = []
@@ -1034,6 +1055,9 @@ async def threat_scans():
             if r["name"] not in seen:
                 seen.add(r["name"])
                 out.append(r)
+    from mmwave_metal_size import find_viewer
+    for r in out:
+        r["viewer"] = find_viewer(VIZ_DIR, r["name"]) is not None
     out.sort(key=lambda r: r["mtime"], reverse=True)
     return {"scans": out, "roots": [str(r) for r in _threat_roots()]}
 
@@ -1840,7 +1864,7 @@ if __name__ == "__main__":
     import uvicorn
 
     host = os.getenv("PEEKIR_HOST", "127.0.0.1")
-    port = int(os.getenv("PEEKIR_PORT", "8000"))
+    port = int(os.getenv("PEEKIR_PORT", "8080"))
     browse_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host
     if browse_host == "::":
         browse_host = "127.0.0.1"
